@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Freedom Remote">
+<meta name="theme-color" content="#F6F7F9">
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="使用电脑的识别码与连接密码，在手机浏览器中连接 Freedom Remote。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>Freedom Remote · 手机控制</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#F6F7F9;--card:#FFF;--card2:#F1F2F5;--blue:#AC3251;--blue2:#912641;
+  --green:#257957;--red:#A62C4A;--txt:#1B1B20;--sub:#606572;--bd:#E5E6EB;
+  --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);
+  --sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+html,body{
+  margin:0;padding:0;width:100%;height:100%;background:var(--bg);color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+  overscroll-behavior:none;user-select:none;-webkit-user-select:none;overflow:hidden;
+}
+.hidden{display:none!important;}
+/* -------- Connect Page -------- */
+#connectView{
+  position:fixed;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:calc(18px + var(--st)) calc(18px + var(--sr)) calc(32px + var(--sb)) calc(18px + var(--sl));
+}
+.wrap{max-width:500px;margin:0 auto;}
+button,input{font:inherit;}
+button{touch-action:manipulation;cursor:pointer;}
+button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
+.brand{display:flex;align-items:center;gap:13px;margin:8px 2px 24px;}
+.brand>div+div{min-width:0;}
+.logo,.logo svg{display:block;width:44px;height:44px;flex:none;}
+.brand h1{margin:0;font-size:22px;font-weight:650;letter-spacing:-.6px;}
+.brand p{margin:4px 0 0;font-size:13px;color:var(--sub);overflow-wrap:anywhere;}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:20px;padding:18px;margin-bottom:16px;}
+.tabs{display:flex;background:#EEEFF2;border-radius:12px;padding:4px;gap:4px;margin-bottom:20px;}
+.tab{flex:1;border:none;background:transparent;color:var(--sub);min-height:39px;border-radius:9px;font-size:14px;font-weight:500;}
+.tab.active{background:white;color:var(--txt);font-weight:600;box-shadow:0 1px 3px #15172918;}
+.lbl{display:block;font-size:14px;font-weight:500;margin:16px 0 7px;}
+.inp{width:100%;height:46px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);
+  color:var(--txt);font-size:16px;padding:0 13px;user-select:text;-webkit-user-select:text;}
+.inp:focus{border-color:var(--blue);outline:none;background:#fff;}
+.inp::placeholder{color:#787D88;opacity:1;}
+.qrow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;}
+.qbtn{border:1px solid transparent;background:var(--card2);color:var(--txt);padding:8px 2px;border-radius:10px;
+  min-height:41px;font-size:14px;font-weight:500;}
+.qbtn.active,.chip.on{background:#FCECF0;color:#9E2543;border-color:#EFC7D2;font-weight:600;}
+.btn-primary{width:100%;height:50px;border:none;border-radius:13px;margin-top:12px;
+  background:var(--txt);color:#fff;font-size:16px;font-weight:600;}
+.btn-primary:active{opacity:.85;}
+.tip-box{font-size:13px;line-height:1.6;color:var(--sub);margin-top:14px;}
+.dev-item{display:flex;align-items:center;gap:8px;padding:14px 0 4px;border-top:1px solid var(--bd);margin-top:12px;}
+.dev-info{flex:1;min-width:0;}
+.dev-name{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dev-sub{font-size:13px;color:var(--sub);margin-top:3px;overflow-wrap:anywhere;}
+.btn-sm{border:none;border-radius:10px;padding:8px 12px;min-height:40px;font-size:14px;font-weight:500;}
+.btn-go{background:var(--txt);color:#fff;}
+.btn-del{background:#FCECF0;color:#9E2543;}
+/* -------- Control View -------- */
+#controlView{position:fixed;inset:0;background:#080B10;overflow:hidden;touch-action:none;}
+#canvasWrap{position:absolute;inset:0;overflow:hidden;touch-action:none;}
+#screenCanvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:none;}
+#virtualCursor{
+  position:absolute;left:0;top:0;width:22px;height:24px;pointer-events:none;z-index:12;
+  transform:translate(-100px,-100px);will-change:transform;
+}
+#telemetryPill{
+  position:fixed;left:calc(10px + var(--sl));top:calc(8px + var(--st));z-index:20;pointer-events:none;
+  background:rgba(255,255,255,.94);color:var(--txt);width:224px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:5px 10px;
+  display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;
+}
+#telDot{width:7px;height:7px;border-radius:50%;background:var(--green);}
+#statusOverlay{
+  position:fixed;inset:0;z-index:40;background:rgba(28,29,36,.45);backdrop-filter:blur(16px);
+  display:flex;align-items:center;justify-content:center;padding:24px;
+}
+.status-card{
+  width:100%;max-width:340px;background:var(--card);border:1px solid var(--bd);
+  border-radius:18px;padding:22px;text-align:center;
+}
+.spinner{
+  width:34px;height:34px;margin:0 auto 14px;border:3px solid var(--bd);
+  border-top-color:var(--blue);border-radius:50%;animation:spin .8s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg);}}
+.status-actions{display:flex;gap:10px;justify-content:center;margin-top:16px;}
+.btn-ghost{background:var(--card2);color:var(--txt);border:1px solid var(--bd);border-radius:10px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;}
+#toastBox{
+  position:fixed;left:50%;top:calc(44px + var(--st));transform:translateX(-50%);z-index:60;
+  background:rgba(23,27,36,.94);color:#fff;border:1px solid rgba(255,255,255,.15);
+  border-radius:12px;padding:8px 16px;font-size:12.5px;font-weight:600;pointer-events:none;
+  opacity:0;transition:opacity .2s;white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis;
+}
+#toastBox.show{opacity:1;}
+/* -------- Floating Control Orb -------- */
+#floatOrb{
+  position:fixed;z-index:35;width:48px;height:48px;border-radius:50%;
+  background:#1B1B20;
+  border:1.5px solid rgba(255,255,255,.38);box-shadow:0 3px 12px rgba(0,0,0,.16);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-size:20px;
+  cursor:pointer;touch-action:none;transition:opacity .25s,left .22s ease,top .05s;
+}
+#floatOrb.dim{opacity:.42;}
+/* -------- PC Shortcut Bar & Hidden IME Input -------- */
+#shortcutBar{
+  position:fixed;left:0;right:0;bottom:var(--sb);z-index:30;
+  background:rgba(246,247,249,.95);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-top:1px solid rgba(255,255,255,.12);padding:6px 8px;
+}
+.krow{display:flex;gap:5px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;scrollbar-width:none;}
+.krow::-webkit-scrollbar{display:none;}
+.krow+.krow{margin-top:5px;}
+.kbtn{
+  flex:0 0 auto;height:33px;padding:0 11px;border-radius:8px;border:1px solid rgba(255,255,255,.11);
+  background:white;color:var(--txt);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;
+}
+.kbtn.on{background:var(--blue);border-color:var(--blue);color:#fff;}
+.kbtn.danger{background:#FCECF0;color:#9E2543;}
+#imeInput{
+  position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:.01;font-size:16px;
+}
+/* -------- Bottom Sheet Menu -------- */
+#menuBackdrop{
+  position:fixed;inset:0;z-index:45;background:rgba(0,0,0,.48);display:flex;align-items:flex-end;justify-content:center;
+}
+#menuSheet{
+  width:100%;max-width:560px;max-height:84vh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  background:var(--card);border-top:1px solid rgba(255,255,255,.14);
+  border-radius:22px 22px 0 0;padding:12px 18px calc(20px + var(--sb));
+}
+.sheet-handle{width:38px;height:4px;background:#D9DADF;border-radius:2px;margin:0 auto 12px;}
+.sheet-hdr{display:flex;align-items:center;gap:10px;margin-bottom:14px;}
+.sheet-hdr h3{margin:0;font-size:16px;}
+.sheet-hdr p{margin:3px 0 0;font-size:12px;color:var(--sub);}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;}
+.chip{
+  border:1px solid var(--bd);background:var(--card2);color:var(--txt);border-radius:11px;
+  padding:8px 12px;font-size:12.5px;font-weight:600;cursor:pointer;
+}
+
+.srow{display:flex;align-items:center;gap:10px;margin:10px 0;}
+.srow input[type=range]{flex:1;accent-color:var(--blue);}
+.sec-lbl{font-size:12px;color:var(--sub);margin:10px 0 6px;}
+.pill-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;}
+.pill-grid.five{grid-template-columns:repeat(5,1fr);}
+#menuHost,#menuMeta{overflow-wrap:anywhere;}
+#telText{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.chip,.kbtn{font-size:13px;min-height:38px;}
+@media(max-width:365px){
+ #connectView{padding-left:10px;padding-right:10px;}
+ .card{padding:13px;}
+ .qbtn{font-size:13px;}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important;}
+ .spinner{display:none;}
+}
+#connectView {padding-top:calc(max(18px, 6vh) + var(--st));}
+.wrap {max-width:460px}
+.brand {margin:4px 2px 22px;}
+.brand h1 {font-size:1.45rem;letter-spacing:-.03em;}
+.brand p,.tip-box,.dev-sub,.subtle {font-size:.875rem;color:#565B67;}
+.card {padding:20px;border-radius:22px;box-shadow:0 6px 26px rgba(28,35,59,.035);}
+.inp {min-height:48px;padding:0 14px;font-size:1.0625rem;}
+.inp::placeholder {color:#666B77;}
+#inpDevId {font-variant-numeric:tabular-nums;font-weight:550;letter-spacing:.045em;}
+#inpDevId::placeholder {font-weight:400;letter-spacing:normal;}
+.lbl {font-size:.9375rem;margin-top:14px;}
+#cloudFields .lbl {margin-top:0}
+.subtle {font-weight:400;display:inline-block;margin-left:6px;}
+#connectView label,#connectView button {touch-action:manipulation;}
+#connectView label:has(input) {min-height:44px;}
+.qbtn,.chip,.kbtn,.btn-sm,.btn-ghost {min-height:44px;font-size:.875rem;}
+.btn-primary {font-size:1.0625rem;height:52px;}
+.qrow {gap:5px;}
+#floatOrb {margin:0;padding:0;}
+#floatOrb.dim {opacity:.73;}
+#menuSheet {max-height:calc(91dvh - var(--st));padding-left:calc(16px + var(--sl));padding-right:calc(16px + var(--sr));}
+#stMsg {overflow-wrap:anywhere;}
+#toastBox {white-space:normal;max-width:88vw;width:max-content;line-height:1.5;}
+#telemetryPill {font-variant-numeric:tabular-nums;}
+#shortcutBar {padding-left:calc(8px + var(--sl));padding-right:calc(8px + var(--sr));}
+@media (max-width:365px) {
+  .card {padding:14px;}
+  .qbtn {font-size:.875rem;}
+  #connectView {padding-top:calc(10px + var(--st));}
+}
+@media (max-height:600px) {#connectView {padding-top:calc(12px + var(--st));}}
+@media (min-width:850px) {#connectView {padding-top:calc(8vh + var(--st));}}
+
+</style>
+</head>
+<body>
+
+<!-- ==================== CONNECT PAGE ==================== -->
+<div id="connectView">
+  <div class="wrap">
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">
+  <rect width="24" height="24" rx="6.6" fill="#1B1B20" stroke="none"/>
+  <path d="M5.4 16.5V8.4A2.4 2.4 0 0 1 7.8 6h6M18.6 7.5v8.1a2.4 2.4 0 0 1-2.4 2.4h-6M8.4 15.6l7.2-7.2m-4.8 0h4.8v4.8"/>
+</svg></div>
+      <div>
+        <h1>Freedom Remote</h1>
+        <p id="subVer">手机控制 · Wi-Fi 或移动网络</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="cloudFields">
+        <label class="lbl" for="inpDevId">电脑的九位识别码</label>
+        <input class="inp" id="inpDevId" inputmode="numeric" placeholder="输入电脑上的 9 位识别码" autocomplete="off" maxlength="32">
+      </div>
+
+      <label class="lbl" for="inpPass">连接密码</label>
+      <input class="inp" id="inpPass" type="password" autocomplete="off" placeholder="输入对方电脑上的连接密码">
+
+      <label class="lbl" for="inpNick">我的昵称 <span class="subtle">自动填写，可修改</span></label>
+      <input class="inp" id="inpNick" placeholder="例如小王、阿辰" maxlength="32" autocomplete="nickname">
+
+      <label class="lbl" for="inpOtp">动态码 <span class="subtle">仅在电脑启用两步验证时填写</span></label>
+      <input class="inp" id="inpOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位动态码">
+      <label class="lbl">画质选择</label>
+      <div class="qrow" id="initQualityRow">
+        <button class="qbtn" data-q="smooth">流畅</button>
+        <button class="qbtn active" data-q="standard">高清</button>
+        <button class="qbtn" data-q="hd">超清</button>
+        <button class="qbtn" data-q="lossless">原画</button>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--txt);cursor:pointer;">
+          <input type="checkbox" id="chkRemember" checked style="width:19px;height:19px;accent-color:var(--blue);">
+          记住电脑识别码
+        </label>
+        <button type="button" data-action="action0" style="background:none;border:none;color:var(--blue);min-height:44px;font-size:14px;cursor:pointer;">团队暗号</button>
+      </div>
+      <div id="advBox" class="hidden">
+        <label class="lbl" for="inpSecret">团队暗号</label>
+        <input class="inp" id="inpSecret" type="password" placeholder="仅在电脑修改过团队暗号时填写" autocomplete="off">
+      </div>
+
+      <button class="btn-primary" id="btnConnect" data-action="action1">连接电脑</button>
+
+      <div class="tip-box">
+        电脑需保持在线，开启「允许接入」和「允许手机接入」。<br>
+        <span id="installHint">在 Safari 中点「分享 → 添加到主屏幕」，下次直接点图标连接。</span>
+      </div>
+    </div>
+
+    <div class="card hidden" id="savedCard">
+      <div style="font-size:14px;font-weight:700;margin-bottom:4px;">常用电脑</div>
+      <div id="savedList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== CONTROL VIEW ==================== -->
+<div id="controlView" class="hidden">
+  <div id="canvasWrap">
+    <canvas id="screenCanvas"></canvas>
+    <svg id="virtualCursor" viewBox="0 0 22 24">
+      <path id="cursorPath" d="M2 2 L2 18 L6.5 14 L10.5 21 L13 19.6 L9 12.8 L14.5 12.8 Z" fill="#0B0F18" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/>
+    </svg>
+  </div>
+
+  <div id="telemetryPill" class="hidden">
+    <span id="telDot"></span>
+    <span id="telText">-- FPS · --ms</span>
+  </div>
+
+  <input id="imeInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+
+  <div id="shortcutBar" class="hidden">
+    <div class="krow">
+      <button class="kbtn on" data-action="action2">键盘</button>
+      <button class="kbtn" id="mod_ctrl" data-action="action3">Ctrl</button>
+      <button class="kbtn" id="mod_alt" data-action="action4">Alt</button>
+      <button class="kbtn" id="mod_shift" data-action="action5">Shift</button>
+      <button class="kbtn" id="mod_cmd" data-action="action6">Win</button>
+      <button class="kbtn" data-action="action7">Ctrl+C</button>
+      <button class="kbtn" data-action="action8">Ctrl+V</button>
+      <button class="kbtn" data-action="action9">Ctrl+Z</button>
+      <button class="kbtn" data-action="action10">Alt+Tab</button>
+      <button class="kbtn" data-action="action11">Win+D</button>
+      <button class="kbtn danger" data-action="action12">Ctrl+Alt+Del</button>
+      <button class="kbtn" id="btnToggleFn" data-action="action13">F1-F12</button>
+      <button class="kbtn" data-action="action14">隐藏</button>
+    </div>
+    <div class="krow">
+      <button class="kbtn" data-action="action15">Esc</button>
+      <button class="kbtn" data-action="action16">Tab</button>
+      <button class="kbtn" data-action="action17">Enter</button>
+      <button class="kbtn" data-action="action18">⌫ 退格</button>
+      <button class="kbtn" data-action="action19">Del</button>
+      <button class="kbtn" data-action="action20">←</button>
+      <button class="kbtn" data-action="action21">↑</button>
+      <button class="kbtn" data-action="action22">↓</button>
+      <button class="kbtn" data-action="action23">→</button>
+      <button class="kbtn" data-action="action24">Home</button>
+      <button class="kbtn" data-action="action25">End</button>
+      <button class="kbtn" data-action="action26">PgUp</button>
+      <button class="kbtn" data-action="action27">PgDn</button>
+    </div>
+    <div class="krow hidden" id="fnRow"></div>
+  </div>
+
+  <button id="floatOrb" class="dim" type="button" aria-label="控制菜单">⚙</button>
+
+  <div id="statusOverlay" class="hidden">
+    <div class="status-card">
+      <div class="spinner" id="stSpin"></div>
+      <div id="stMsg" role="status" style="font-size:14.5px;font-weight:600;line-height:1.5;">正在连接电脑…</div>
+      <div class="status-actions">
+        <button class="btn-ghost" data-action="action28">返回</button>
+        <button class="btn-sm btn-go hidden" id="btnRetry" data-action="action29">重试</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="menuBackdrop" class="hidden" data-action="action30">
+    <div id="menuSheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-hdr">
+        <div style="flex:1;min-width:0;">
+          <h3 id="menuHost">远程电脑</h3>
+          <p id="menuMeta">--</p>
+        </div>
+        <button class="btn-sm" style="background:#FCECF0;color:#9E2543;" data-action="action31">断开连接</button>
+      </div>
+
+      <div class="chips">
+        <button class="chip on" id="chMode" data-action="action32">当前：触控板</button>
+        <button class="chip" id="chDrag" data-action="action33">拖拽锁定：关</button>
+        <button class="chip" data-action="action34">呼出输入法</button>
+        <button class="chip" id="chKbBar" data-action="action35">快捷键栏</button>
+        <button class="chip" data-action="action36">复位缩放</button>
+        <button class="chip" data-action="action37">全屏切换</button>
+        <button class="chip on" id="chTel" data-action="action38">状态浮标：显</button>
+      </div>
+
+      <div class="srow" id="sensRow">
+        <span style="font-size:12.5px;color:var(--txt);">触控板灵敏度</span>
+        <input type="range" id="rngSens" min="0.5" max="2.5" step="0.1" value="1.3" data-action="action39">
+        <span id="lblSens" style="font-size:12.5px;color:var(--sub);width:36px;text-align:right;">1.3x</span>
+      </div>
+
+      <div class="sec-lbl">画质档位</div>
+      <div class="pill-grid" id="menuQualGrid">
+        <button class="qbtn" data-q="smooth" data-action="action40">流畅</button>
+        <button class="qbtn" data-q="standard" data-action="action41">高清</button>
+        <button class="qbtn" data-q="hd" data-action="action42">超清</button>
+        <button class="qbtn" data-q="lossless" data-action="action43">原画</button>
+      </div>
+
+      <div class="sec-lbl">目标帧率</div>
+      <div class="pill-grid five" id="menuFpsGrid">
+        <button class="qbtn" data-f="30" data-action="action44">30帧</button>
+        <button class="qbtn" data-f="60" data-action="action45">60帧</button>
+        <button class="qbtn" data-f="90" data-action="action46">90帧</button>
+        <button class="qbtn" data-f="120" data-action="action47">120帧</button>
+        <button class="qbtn" data-f="0" data-action="action48">无上限</button>
+      </div>
+
+      <div id="monSection" class="hidden">
+        <div class="sec-lbl">切换电脑显示器</div>
+        <div class="chips" id="monList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toastBox" role="status"></div>
+
+<script src="./remote.js" defer></script>
+</body>
+</html>
