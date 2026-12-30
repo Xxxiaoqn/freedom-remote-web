@@ -1,4 +1,4 @@
-const CACHE = "freedom-remote-d5d797a5315e72f1";
+const CACHE = "freedom-remote-safari-connect-20261230";
 const root = new URL(self.registration.scope);
 const files = ["./", "remote.js", "manifest.json", "icon-180.png", "icon-192.png", "icon-512.png"];
 const assets = files.map(f => new URL(f, root).href);
@@ -12,6 +12,7 @@ self.addEventListener("install", event => {
       }
       await cache.put(url, res);
     }
+    await self.skipWaiting();
   })());
 });
 self.addEventListener("activate", event => {

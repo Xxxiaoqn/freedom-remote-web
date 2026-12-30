@@ -608,7 +608,7 @@ async function dialCloudTransport(p, route, token){
   activeBroker=link;
   const tc = makeTeamCipher(p.secret);
   try {
-    if(!await link.connect(4500) || token!==requestId){close();return null;}
+    if(!await link.connect(15000) || token!==requestId){close();return null;}
     const subs = await Promise.all([
       link.subscribe(root+"h2c/"+sid,raw=>{
         const frame=rx.feed(raw);
@@ -631,7 +631,7 @@ async function dialCloudTransport(p, route, token){
     const packet = await tc.encryptRaw(TE.encode(JSON.stringify(signal)));
     const again = await tc.encryptRaw(TE.encode(JSON.stringify({...signal,retry:true})));
     if(token!==requestId){close();return null;}
-    timer=setTimeout(()=>stopWaiting(false),7800);
+    timer=setTimeout(()=>stopWaiting(false),15000);
     retry=setTimeout(()=>{
       if(!ready && link.connected) {
         link.publish(root+"web",again);
