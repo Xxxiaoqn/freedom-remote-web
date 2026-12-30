@@ -535,6 +535,7 @@ function setOverlay(show, msg, allowRetry=false){
 
 // Cloud connections use the desktop's existing encrypted mobile protocol.
 const routes = [
+  {url:"wss://broker.emqx.io:8084/mqtt", data:""},
   {url:"wss://broker.hivemq.com:8884/mqtt", data:"hivemq"},
   {url:"wss://test.mosquitto.org:8081", data:""}
 ];

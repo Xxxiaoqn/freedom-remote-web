@@ -1,4 +1,4 @@
-const CACHE = "freedom-remote-safari-connect-20261230";
+const CACHE = "freedom-remote-emqx-20261230";
 const root = new URL(self.registration.scope);
 const files = ["./", "remote.js", "manifest.json", "icon-180.png", "icon-192.png", "icon-512.png"];
 const assets = files.map(f => new URL(f, root).href);
