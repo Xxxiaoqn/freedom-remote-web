@@ -56,6 +56,13 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
 .tab.active{background:#FFFFFF;color:var(--txt);box-shadow:0 2px 8px rgba(15,18,24,.08);}
 .lbl{display:block;font-size:.92rem;font-weight:600;margin:13px 0 6px;color:var(--txt);}
 .lbl:first-child{margin-top:0;}
+.form-grid{display:grid;gap:16px;}
+.form-grid>*{min-width:0;}
+.advanced-btn{min-height:44px;padding:0 2px;border:0;background:none;color:var(--sub);font-size:.86rem;}
+.advanced-btn::after{content:" ＋";}
+.advanced-btn[aria-expanded="true"]::after{content:" −";}
+#advBox{padding:14px 0 4px;border-top:1px solid var(--bd);}
+.diagnostics:not([hidden]){display:inline-block;margin-top:4px;padding:10px 0;color:var(--ink);text-underline-offset:3px;font-weight:600;}
 .subtle{font-weight:400;font-size:.82rem;color:var(--sub);margin-left:6px;}
 .inp{
   width:100%;min-height:48px;border-radius:13px;border:1px solid var(--bd);
@@ -120,12 +127,12 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
 .hud-btn.danger:hover{background:#DC2626;color:#FFFFFF;}
 
 #statusOverlay{
-  position:fixed;inset:0;z-index:40;background:rgba(12,14,18,.52);
+  position:fixed;inset:0;z-index:50;background:rgba(12,14,18,.52);
   backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
   display:flex;align-items:center;justify-content:center;padding:24px;
 }
 .status-card{
-  width:100%;max-width:360px;background:rgba(255,255,255,.92);
+  width:100%;max-width:360px;max-height:100%;overflow:auto;background:rgba(255,255,255,.96);
   backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);
   border:1px solid rgba(255,255,255,.65);box-shadow:0 16px 42px rgba(0,0,0,.22);
   border-radius:22px;padding:24px;text-align:center;
@@ -135,7 +142,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
   border-top-color:var(--ink);border-radius:50%;animation:spin .75s linear infinite;
 }
 @keyframes spin{to{transform:rotate(360deg);}}
-.status-actions{display:flex;gap:10px;justify-content:center;margin-top:18px;}
+.status-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px;}
+.status-actions button{min-height:44px;}
 .btn-ghost{background:rgba(20,21,24,.06);color:var(--txt);border:1px solid var(--bd);border-radius:12px;padding:9px 18px;min-height:40px;font-size:.88rem;font-weight:600;}
 .btn-ghost:hover{background:rgba(20,21,24,.11);}
 #toastBox{
@@ -211,6 +219,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
   .brand{margin-bottom:12px;}
 }
 @media (min-width:768px){
+  .wrap{max-width:650px;}
+  .form-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .form-grid .full-span{grid-column:1 / -1;}
   #menuBackdrop{align-items:center;padding:24px;}
   #menuSheet{border-radius:24px;border:1px solid rgba(255,255,255,.7);padding-bottom:20px;}
 }
@@ -218,6 +229,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
   #connectView{padding-left:10px;padding-right:10px;}
   .card{padding:15px;}
   .qbtn{font-size:.82rem;}
+}
+@media (pointer:coarse){
+  .hud-btn{min-width:44px;min-height:40px;padding:4px 8px;}
+  #telemetryPill{gap:5px;padding:4px 6px;}
+  .kbtn,.chip,.btn-sm,.qbtn,.tab{min-height:44px;}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important;}
@@ -236,7 +252,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
       </svg></div>
       <div>
         <h1>Freedom Remote</h1>
-        <p id="subVer">网页远程控制 · 电脑 / 手机 / 平板通用</p>
+        <p id="subVer">网页控制 · v9.6</p>
       </div>
     </div>
 
@@ -262,14 +278,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
           <input class="inp" id="inpPass" type="password" autocomplete="off" placeholder="输入对方电脑上的连接密码">
         </div>
 
-        <div>
-          <label class="lbl" for="inpNick">我的昵称 <span class="subtle">填一次自动记住</span></label>
+        <div class="full-span">
+          <label class="lbl" for="inpNick">我的昵称 <span class="subtle">填写一次即可，电脑端会显示</span></label>
           <input class="inp" id="inpNick" placeholder="例如：小王、阿辰" maxlength="32" autocomplete="nickname">
-        </div>
-
-        <div>
-          <label class="lbl" for="inpOtp">动态码 <span class="subtle">未开启可留空</span></label>
-          <input class="inp" id="inpOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="选填（6 位动态码）">
         </div>
 
         <div class="full-span">
@@ -286,20 +297,23 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-of
       <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;">
         <label style="display:flex;align-items:center;gap:8px;font-size:.88rem;color:var(--txt);cursor:pointer;">
           <input type="checkbox" id="chkRemember" checked style="width:18px;height:18px;accent-color:#141518;">
-          记住这台电脑
+          记住设备
         </label>
-        <button type="button" data-action="action0" style="background:none;border:none;color:var(--sub);min-height:38px;font-size:.86rem;font-weight:600;">团队暗号 ▾</button>
+        <button type="button" class="advanced-btn" id="advancedToggle" data-action="action0" aria-expanded="false" aria-controls="advBox">高级验证</button>
       </div>
       <div id="advBox" class="hidden">
+        <label class="lbl" for="inpOtp">动态码 <span class="subtle">仅在电脑开启两步验证时填写</span></label>
+        <input class="inp" id="inpOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="验证器中的 6 位数字">
         <label class="lbl" for="inpSecret">团队内部安全暗号</label>
         <input class="inp" id="inpSecret" type="password" placeholder="默认无需修改（仅在电脑改过暗号时填）" autocomplete="off">
       </div>
 
-      <button type="button" class="btn-primary" id="btnConnect" data-action="action1">立即连接并操控</button>
+      <button type="button" class="btn-primary" id="btnConnect" data-action="action1">连接电脑</button>
 
       <div class="tip-box">
-        支持电脑鼠标键盘直控、手机/平板横竖屏触控与中文输入。<br>
-        <span id="installHint">手机 Safari 可点「分享 → 添加到主屏幕」全屏使用。</span>
+        只连接你有权使用的电脑。此页面不会保存连接密码。<br>
+        <span id="installHint">在 Safari 中，点「分享」再选「添加到主屏幕」。</span>
+        <div><a class="diagnostics" id="checkNetwork" href="./diagnostic.html" hidden>检测网络入口</a></div>
       </div>
     </div>
 

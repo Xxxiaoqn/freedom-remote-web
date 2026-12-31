@@ -1,4 +1,4 @@
-const CACHE = "freedom-remote-v95-20261230";
+const CACHE = "freedom-remote-v96-20270101";
 const root = new URL(self.registration.scope);
 const files = ["./", "remote.js", "manifest.json", "icon-180.png", "icon-192.png", "icon-512.png"];
 const assets = files.map(f => new URL(f, root).href);

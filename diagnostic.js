@@ -10,7 +10,7 @@ function runProbe(id,url){
  return new Promise(resolve=>{
   let socket=null,finished=false;const started=performance.now();
   const finish=text=>{if(finished)return;finished=true;clearTimeout(timer);result.textContent=text;try{socket?.close()}catch(_){}resolve()};
-  const timer=setTimeout(()=>finish('连接超时'),10000);
+  const timer=setTimeout(()=>finish('连接超时'),15000);
   try{
    socket=new WebSocket(url,['mqtt']);socket.binaryType='arraybuffer';
    socket.onopen=()=>{

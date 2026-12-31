@@ -1,9 +1,8 @@
 "use strict";
 /* ============================================================================
- * Freedom Remote v9.5 Universal Web Controller (PC Browser + Tablet + Phone)
+ * Freedom Remote v9.6 Universal Web Controller (PC Browser + Tablet + Phone)
  * 1. Self-Contained Crypto (WebCrypto + Pure-JS SHA-256 / HMAC / AES-256-GCM)
- * 2. Parallel 4-Route WSS Cloud Racing (OpenLuat 29ms + EMQX + HiveMQ + Mosquitto)
- *    + Direct LAN WebSocket (<3ms) + Hands-Free Auto-Reconnect
+ * 2. Parallel WSS connection attempts, LAN WebSocket and foreground recovery.
  * 3. 1:1 Desktop Physical Mouse/Wheel/Keyboard + Mobile/Tablet Touch Gestures
  * ============================================================================ */
 const TE = new TextEncoder(), TD = new TextDecoder();
@@ -318,11 +317,13 @@ class BrowserMqttWs {
   connect(timeoutMs=7500){
     return new Promise((resolve)=>{
       let settled = false;
-      const done = (ok)=>{ if(!settled){ settled=true; resolve(ok); } };
+      const done = (ok)=>{ if(!settled){ settled=true; clearTimeout(timer); this.cancelConnect=null; resolve(ok); } };
+      this.cancelConnect = ()=>done(false);
       const timer = setTimeout(()=>{ this.close(); done(false); }, timeoutMs);
       try{ this.ws = new WebSocket(this.url, ["mqtt"]); }catch(_){ clearTimeout(timer); done(false); return; }
       this.ws.binaryType = "arraybuffer";
       this.ws.onopen = ()=>{
+        if(!this.ws || settled) return;
         const cid = TE.encode("fmw_" + toHex(randBytes(4)));
         const vh = [0,4,77,81,84,84,4,2,0,25];
         const pl = [(cid.length>>8)&255, cid.length&255, ...cid];
@@ -330,6 +331,7 @@ class BrowserMqttWs {
         this.ws.send(new Uint8Array([0x10, ...rem, ...vh, ...pl]));
       };
       this.ws.onmessage = (ev)=>{
+        if(!this.ws) return;
         const chunk = new Uint8Array(ev.data);
         const merged = new Uint8Array(this.rx.length + chunk.length);
         merged.set(this.rx, 0); merged.set(chunk, this.rx.length);
@@ -389,6 +391,7 @@ class BrowserMqttWs {
     pkt.set(u8, o); this.ws.send(pkt);
   }
   close(){
+    this.cancelConnect?.();
     for(const finish of this.waiting.values()) finish(false);
     this.connected = false;
     if(this.ka){ clearInterval(this.ka); this.ka = null; }
@@ -429,8 +432,10 @@ const S = {
   lockedMods: new Set(),
   heldPhysKeys: new Set(),
   lastConnParams: null,
-  autoRetries: 0,
-  reconnectTimer: null,
+  cancelDial: null,
+  lastReceived: 0, lastPaint: 0, lastRefresh: 0,
+  desktopPaused: false, desktopEpoch: -1, videoGeneration: 0,
+  inputGeneration: 0, keyboardLocal: false,
 };
 
 function $(id){ return document.getElementById(id); }
@@ -524,7 +529,13 @@ if(location.protocol === "https:" && location.hostname.endsWith("github.io")){
   }).catch(()=>{});
 }
 
-function toggleAdv(){ $("advBox").classList.toggle("hidden"); }
+function toggleAdv(open=$("advBox").classList.contains("hidden")){
+  $("advBox").classList.toggle("hidden",!open);
+  $("advancedToggle").setAttribute("aria-expanded",String(open));
+}
+if(location.protocol==="https:" && document.querySelector('script[src="./remote.js"]')){
+  $("checkNetwork").hidden=false;
+}
 
 document.querySelectorAll("#initQualityRow .qbtn").forEach(b=>{
   b.onclick = ()=>{
@@ -570,10 +581,10 @@ function setOverlay(show, msg, allowRetry=false){
  * 4. Parallel 4-Route WSS Cloud Racing + Direct LAN WebSocket Transport
  * ============================================================================ */
 const CLOUD_ROUTES = [
-  {name:"国内高速", url:"wss://lbsmqtt.airm2m.com:8084/mqtt", data:"", delayMs:0},
-  {name:"EMQX极速", url:"wss://broker.emqx.io:8084/mqtt", data:"", delayMs:0},
-  {name:"HiveMQ全球", url:"wss://broker.hivemq.com:8884/mqtt", data:"hivemq", delayMs:420},
-  {name:"Mosquitto备用", url:"wss://test.mosquitto.org:8081", data:"", delayMs:420}
+  {name:"OpenLuat", url:"wss://lbsmqtt.airm2m.com:8084/mqtt", data:"", delayMs:0},
+  {name:"EMQX", url:"wss://broker.emqx.io:8084/mqtt", data:"", delayMs:0},
+  {name:"HiveMQ", url:"wss://broker.hivemq.com:8884/mqtt", data:"hivemq", delayMs:420},
+  {name:"Mosquitto", url:"wss://test.mosquitto.org:8081", data:"", delayMs:420}
 ];
 let requestId = 0, phaseTimer = null, frameTimer = null, state = "idle";
 
@@ -632,17 +643,21 @@ async function dialSingleCloudRoute(p, route, token, abortObj){
   const open = new Promise(resolve => {resolveReady=resolve;});
   const stopWaiting = ok => { clearTimeout(timer); clearTimeout(retry); resolveReady(ok); };
   const close = () => {
+    handedOff = false;
+    abortObj.pending.delete(close);
     stopWaiting(false);
-    if(ready && link.connected) link.publish(root+"c2h/"+sid,TE.encode("__FR_BYE__"));
+    try{ if(ready && link.connected) link.publish(root+"c2h/"+sid,TE.encode("__FR_BYE__")); }catch(_){}
     link.close();
   };
+  abortObj.pending.add(close);
   link.onLost = ()=>{
     stopWaiting(false);
     if(handedOff && token===requestId && !S.stopped) handleUnexpectedDrop();
   };
   const tc = makeTeamCipher(p.secret);
   try {
-    if(!await link.connect(8500) || abortObj.done || token!==requestId){close();return null;}
+    if(!await link.connect(15000) || abortObj.done || token!==requestId){close();return null;}
+    abortObj.reached++;
     const subs = await Promise.all([
       link.subscribe(root+"h2c/"+sid,raw=>{
         const frame=rx.feed(raw);
@@ -660,6 +675,8 @@ async function dialSingleCloudRoute(p, route, token, abortObj){
       })
     ]);
     if(!subs.every(Boolean) || abortObj.done || token!==requestId){close();return null;}
+    abortObj.subscribed++;
+    setOverlay(true,"网络入口已连接，正在等待电脑响应…");
     const signal = {sig:"cloud_open",sid,dual:false,data_broker:route.data,web:true};
     const packet = await tc.encryptRaw(TE.encode(JSON.stringify(signal)));
     const again = await tc.encryptRaw(TE.encode(JSON.stringify({...signal,retry:true})));
@@ -672,7 +689,7 @@ async function dialSingleCloudRoute(p, route, token, abortObj){
       }
     },1800);
     link.publish(root+"web",packet);
-    if(!await open || abortObj.done || token!==requestId){close();return null;}
+    if(!await open || abortObj.done || token!==requestId || !link.connected){close();return null;}
   }catch(_){close();return null;}
   handedOff = true;
   function send(text, data){
@@ -687,22 +704,21 @@ async function dialSingleCloudRoute(p, route, token, abortObj){
   };
 }
 
-async function raceCloudRoutes(p, token){
-  const abortObj = {done: false};
+async function raceCloudRoutes(p, token, abortObj){
   return new Promise(resolve => {
     let finished = 0, settled = false;
+    const finish = tr => {
+      if(settled){ tr?.close(); return; }
+      settled = abortObj.done = true;
+      if(tr) abortObj.pending.delete(tr.close);
+      for(const close of abortObj.pending) close();
+      resolve(tr);
+    };
+    S.cancelDial=()=>finish(null);
     CLOUD_ROUTES.forEach(route => {
-      dialSingleCloudRoute(p, route, token, abortObj).then(tr => {
+      dialSingleCloudRoute(p, route, token, abortObj).catch(()=>null).then(tr => {
         finished++;
-        if(!settled && tr){
-          settled = true; abortObj.done = true; resolve(tr);
-        } else {
-          if(tr) tr.close();
-          if(!settled && finished >= CLOUD_ROUTES.length) resolve(null);
-        }
-      }).catch(()=>{
-        finished++;
-        if(!settled && finished >= CLOUD_ROUTES.length) resolve(null);
+        if(tr || finished >= CLOUD_ROUTES.length) finish(tr);
       });
     });
   });
@@ -716,7 +732,8 @@ function dialLanWebSocket(p, token){
     let ws, settled = false, receive = null, handedOff = false;
     const queue = [];
     const finish = tr => { if(!settled){ settled=true; clearTimeout(tm); resolve(tr); } };
-    const tm = setTimeout(()=>{ try{ws?.close();}catch(_){} finish(null); }, 4500);
+    S.cancelDial=()=>{ handedOff=false; try{ws?.close();}catch(_){} finish(null); };
+    const tm = setTimeout(S.cancelDial, 4500);
     try{ ws = new WebSocket(url); }catch(_){ finish(null); return; }
     ws.binaryType = "arraybuffer";
     ws.onmessage = ev => {
@@ -744,7 +761,6 @@ function dialLanWebSocket(p, token){
 
 function startConnect(){
   if(state!=="idle" && state!=="failed") return;
-  clearTimeout(S.reconnectTimer);
   const mode = S.connMode;
   const target = $("inpDevId").value.replace(/\s/g,"");
   const lanAddr = ($("inpLanHost")?.value || "").trim();
@@ -759,10 +775,11 @@ function startConnect(){
   if(typedNick) lsSet("fr_web_nick", typedNick);
   $("inpNick").value = nick;
   const p = {mode, target, lanAddr, pass, nick, secret, otp, remember:$("chkRemember").checked};
-  S.lastConnParams = {...p};
-  S.autoRetries = 0;
+  // A manual retry is offered only before submitting any proof, never for OTP.
+  S.lastConnParams = otp ? null : p;
+  S.keyboardLocal=false;
   document.activeElement?.blur();
-  $("inpOtp").value = "";
+  $("inpPass").value = $("inpOtp").value = "";
   $("connectView").classList.add("hidden");
   $("controlView").classList.remove("hidden");
   initOrbPosition();
@@ -772,51 +789,46 @@ function startConnect(){
 }
 
 function handleUnexpectedDrop(){
-  if(S.stopped || !S.lastConnParams) return;
-  if(S.autoRetries < 6){
-    S.autoRetries++;
-    const attempt = S.autoRetries;
-    cleanupSession(true);
-    state = "reconnecting";
-    setOverlay(true, `网络波动，正在自动重连（第 ${attempt} 次）…`, false);
-    S.reconnectTimer = setTimeout(()=>{
-      if(!S.stopped && S.lastConnParams) connectSession(S.lastConnParams, true);
-    }, Math.min(2400, 600 + attempt * 350));
-  } else {
-    failSession("网络连接中断，请点下方按钮重新连接。", true);
-  }
+  if(S.stopped || state==="failed" || state==="idle") return;
+  failSession(S.lastConnParams ? "连接在验证前中断，请检查网络后重试。" :
+    "电脑连接已断开。请确认网络恢复后重新验证。", !!S.lastConnParams);
 }
 
 function retrySession(){
+  if(state!=="failed") return;
   if(S.lastConnParams && S.lastConnParams.pass){
-    S.autoRetries = 0;
-    connectSession(S.lastConnParams, false);
+    connectSession(S.lastConnParams);
   } else {
     disconnectSession();
     $("inpPass").focus();
   }
 }
 function failSession(msg, canQuickRetry=false){
-  cleanupSession(canQuickRetry);
+  cleanupSession(canQuickRetry && !!S.lastConnParams);
   state="failed";
   setOverlay(true,msg,true);
-  $("btnRetry").textContent = (canQuickRetry && S.lastConnParams?.pass) ? "立即重连" : "返回修改";
+  $("btnRetry").textContent = S.lastConnParams?.pass ? "重试连接" : "重新填写";
 }
 function timeLimit(ms,msg,quick=false){
   clearTimeout(phaseTimer);
   phaseTimer=setTimeout(()=>failSession(msg,quick),ms);
 }
 
-async function connectSession(p, isAutoRetry=false){
+async function connectSession(p){
   const token=++requestId;
   S.stopped=false;
   state="connecting";
-  setOverlay(true, isAutoRetry ? `正在自动重连（第 ${S.autoRetries} 次）…` : (p.mode==="lan" ? "正在直连局域网电脑…" : "正在多路并行查找在线电脑…"));
-  const tr = p.mode === "lan" ? await dialLanWebSocket(p, token) : await raceCloudRoutes(p, token);
-  if(token!==requestId) return;
+  setOverlay(true,p.mode==="lan" ? "正在直连局域网电脑…" : "正在连接网络入口…");
+  const routes={done:false,pending:new Set(),reached:0,subscribed:0};
+  const tr = p.mode === "lan" ? await dialLanWebSocket(p, token) : await raceCloudRoutes(p, token, routes);
+  if(token!==requestId){tr?.close();return;}
+  S.cancelDial=null;
   if(!tr){
-    if(isAutoRetry) { handleUnexpectedDrop(); return; }
-    failSession("未能连上对方电脑。请确认电脑在线、已开启「允许接入/允许手机接入」，并核对识别码与网络。", true);
+    const reason = p.mode==="lan" ? "局域网连接失败。请确认两端在同一网络，并核对电脑显示的地址与端口。" :
+      !routes.reached ? "网络入口均未连通。请切换 Wi-Fi 或移动网络，再试一次。" :
+      !routes.subscribed ? "已连通网络入口，但未能建立消息通道。请稍后重试或切换网络。" :
+      "网络入口可用，电脑未响应。请核对识别码和团队暗号，确认电脑在线并已开启「允许接入」和「允许手机接入」。";
+    failSession(reason, true);
     return;
   }
   S.transport=tr;
@@ -839,18 +851,28 @@ async function connectSession(p, isAutoRetry=false){
     try{obj=JSON.parse(item.text);}catch(_){return;}
     if(state==="challenge" && obj.type==="auth_challenge"){
       state="auth";
+      if(obj.totp_required && !p.otp){
+        disconnectSession();
+        toggleAdv(true);
+        $("inpPass").focus();
+        showToast("电脑已开启两步验证，请填写连接密码和验证器中的动态码。");
+        return;
+      }
       const nonce=String(obj.nonce||""), client=getMobileId();
       if(!/^[0-9a-f]{32}$/i.test(nonce)) throw new Error("Bad challenge");
+      S.lastConnParams=null;
       const proof=computeAuthProof(p.secret,p.pass,nonce);
       hs=new PacketCipher(deriveHandshakeKey(p.secret,p.pass,nonce));
+      p.pass=p.secret="";
       const login_enc=await loginToken(hs,nonce,client,p.otp);
+      p.otp="";
       if(token!==requestId) return;
       tr.sendText(JSON.stringify({
         type:"auth_response",proof,login_enc,client_name:p.nick,client_id:client,
         quality:S.quality,target_fps:S.targetFps,proto:2,turbo:false,clip_img:false,
         mobile:true,pixel_format:"yuv420p",web_jpeg:!S.useWebCodecs
       }));
-      setOverlay(true,"正在建立加密远程桌面…");
+      setOverlay(true,obj.consent_required ? "请等待对方在电脑上同意连接…" : "正在建立加密远程桌面…");
       timeLimit(35000,"等待电脑授权超时，请重新连接。", true);
     }else if(state==="auth" && obj.type==="auth_result"){
       if(!obj.ok){
@@ -865,7 +887,8 @@ async function connectSession(p, isAutoRetry=false){
       hs=null;
       clearTimeout(phaseTimer);
       state="active";
-      S.active=true; S.waitingKey=true; S.lastSeq=0; S.autoRetries=0;
+      S.active=true; S.waitingKey=true; S.lastSeq=0;
+      S.lastReceived=S.lastRefresh=S.lastPaint=performance.now();
       S.hostName=String(obj.host_name||(p.mode==="lan"?p.lanAddr:p.target));
       S.canControl=obj.can_control!==false;
       if(p.remember){
@@ -882,16 +905,8 @@ async function connectSession(p, isAutoRetry=false){
       $("telemetryPill").classList.toggle("hidden",!S.showTel);
       syncMenuUI();
       sendJson({type:"list_monitors"});
-      sendJson({type:"request_full_frame"});
-      frameTimer=setTimeout(()=>{
-        if(token!==requestId||lastFrameSource) return;
-        fallbackToWebJpeg();
-        sendJson({type:"request_full_frame"});
-        timeLimit(12000,"未收到画面流，正在尝试重连…", true);
-      },3800);
-      S.pingTimer=setInterval(()=>{
-        if(S.active) sendJson({type:"ping",ts:performance.now()/1000,rtt:S.rttMs});
-      },1000);
+      requestNewFrame();
+      S.pingTimer=setInterval(checkConnection,1000);
       S.metricTimer=setInterval(()=>{
         S.fps=S.framesSec;
         S.kbps=Math.round(S.bytesSec*8/1000);
@@ -908,11 +923,70 @@ async function connectSession(p, isAutoRetry=false){
   });
 }
 
+function requestNewFrame(){
+  if(!S.active || S.desktopPaused) return;
+  const ticket = S.videoGeneration;
+  S.waitingKey=true;
+  S.lastRefresh=performance.now();
+  clearTimeout(frameTimer);
+  clearTimeout(phaseTimer);
+  sendJson({type:"request_full_frame"});
+  frameTimer=setTimeout(()=>{
+    if(ticket!==S.videoGeneration || !S.active || S.desktopPaused || document.hidden) return;
+    fallbackToWebJpeg();
+    sendJson({type:"request_full_frame"});
+    timeLimit(12000,"未收到可显示的画面，请检查电脑屏幕状态后重新连接。");
+  },3800);
+}
+
+function clearFrames(){
+  S.videoGeneration++;
+  clearTimeout(frameTimer);
+  clearTimeout(phaseTimer);
+  if(S.videoDecoder){ try{S.videoDecoder.close();}catch(_){} S.videoDecoder=null; }
+  S.pendingJpeg=null; S.decodingJpeg=false; S.wcErrCount=0;
+  lastFrameSource?.close?.();
+  lastFrameSource=null;
+  S.waitingKey=true; S.lastSeq=0;
+  redrawFrame();
+}
+
+function updateDesktopState(obj){
+  if(typeof obj.desktop_paused!=="boolean") return;
+  if(Number.isSafeInteger(obj.desktop_epoch)){
+    if(obj.desktop_epoch<S.desktopEpoch) return;
+    S.desktopEpoch=obj.desktop_epoch;
+  }
+  if(S.desktopPaused===obj.desktop_paused) return;
+  S.desktopPaused=obj.desktop_paused;
+  clearFrames();
+  resetLocalControls();
+  if(S.desktopPaused){
+    setOverlay(true,"对方电脑正在锁屏或等待系统确认。请在对方本机完成操作，画面会自动恢复。");
+    $("stSpin").classList.add("hidden");
+  }else{
+    setOverlay(true,"正在恢复电脑画面…");
+    requestNewFrame();
+  }
+}
+
+function checkConnection(){
+  if(!S.active || document.hidden) return;
+  const now=performance.now();
+  if(now-S.lastReceived>15000){
+    failSession("电脑已超过 15 秒没有响应。请检查两端网络后重新连接。");
+    return;
+  }
+  sendJson({type:"ping",ts:now/1000,rtt:S.rttMs});
+}
+
 function firstFrame(){
+  if(S.desktopPaused) return;
+  S.lastPaint=performance.now();
+  clearTimeout(phaseTimer); clearTimeout(frameTimer);
   if(state==="active" && !$("statusOverlay").classList.contains("hidden")){
-    clearTimeout(phaseTimer); clearTimeout(frameTimer);
     setOverlay(false,"");
-    $("canvasWrap").focus();
+    if(!S.keyboardLocal) $("canvasWrap").focus();
     if(!S.canControl) showToast("当前为仅观看模式");
   }
 }
@@ -920,21 +994,19 @@ function firstFrame(){
 function cleanupSession(keepParams=false){
   requestId++;
   S.active=false;
-  if(!keepParams){ S.stopped=true; S.lastConnParams=null; clearTimeout(S.reconnectTimer); }
+  S.cancelDial?.(); S.cancelDial=null;
+  if(!keepParams){ S.stopped=true; S.lastConnParams=null; }
   clearInterval(S.pingTimer); clearInterval(S.metricTimer);
-  clearTimeout(phaseTimer); clearTimeout(frameTimer);
-  if(S.videoDecoder) { try{S.videoDecoder.close();}catch(_){} S.videoDecoder=null; }
   if(S.transport){ S.transport.close(); S.transport=null; }
-  S.cipher=null; S.dragLock=false; S.lockedMods.clear(); S.heldPhysKeys.clear();
-  S.pendingJpeg=null; S.decodingJpeg=false;
-  if(!keepParams){
-    if(lastFrameSource?.close) lastFrameSource.close();
-    lastFrameSource=null;
-    S.scale=1; S.panX=0; S.panY=0; S.curX=.5; S.curY=.5;
-  }
-  S.framesSec=0; S.bytesSec=0; S.fps=0;
-  clearTimeout(longTimer); ptrs.clear(); downPos.clear();
-  redrawFrame();
+  S.cipher=null; S.desktopPaused=false; S.desktopEpoch=-1;
+  S.scale=1; S.panX=0; S.panY=0; S.curX=.5; S.curY=.5;
+  S.framesSec=S.bytesSec=S.fps=S.rttMs=S.kbps=0;
+  S.monitors=[]; S.hostName=""; S.pathLabel="";
+  $("telemetryPill").classList.add("hidden");
+  $("monSection").classList.add("hidden");
+  $("monList").replaceChildren();
+  resetLocalControls();
+  clearFrames();
 }
 
 function disconnectSession(){
@@ -947,39 +1019,85 @@ function disconnectSession(){
   $("inpPass").value=""; $("inpOtp").value="";
 }
 window.addEventListener("pagehide",()=>{if(state!=="idle") disconnectSession();});
-document.addEventListener("visibilitychange",()=>{
-  if(document.hidden && S.active){
-    if(S.dragLock) sendMouseBtn("left",false);
-    S.dragLock=false; S.heldPhysKeys.clear();
-    sendJson({type:"release_keys"});
+function resetLocalControls(){
+  S.inputGeneration++;
+  S.dragLock=false; S.heldPhysKeys.clear();
+  for(const mod of S.lockedMods) $("mod_"+mod).classList.remove("on");
+  S.lockedMods.clear();
+  clearTimeout(longTimer); ptrs.clear(); downPos.clear();
+  maxPtr=lastTapUp=0; dtDrag=false;
+  $("menuBackdrop").classList.add("hidden");
+  $("shortcutBar").classList.add("hidden"); S.showKbBar=false;
+  ime.value=""; imeComposing=false; ime.blur();
+}
+function releaseFocus(){
+  if(S.active) sendJson({type:"release_keys"});
+  resetLocalControls();
+  cw.blur();
+}
+function refreshForeground(){
+  if(!S.active || document.hidden) return;
+  S.lastReceived=performance.now();
+  checkConnection();
+  if(!S.desktopPaused){
+    clearFrames();
+    setOverlay(true,"正在刷新电脑画面…");
+    requestNewFrame();
   }
+}
+document.addEventListener("visibilitychange",()=>{
+  if(!S.active) return;
+  if(document.hidden){
+    releaseFocus();
+    clearTimeout(phaseTimer); clearTimeout(frameTimer);
+  }else refreshForeground();
 });
+window.addEventListener("online",refreshForeground);
+window.addEventListener("offline",()=>{
+  if(S.active){ releaseFocus(); showToast("当前网络已断开，正在等待网络恢复"); }
+});
+
+function canSendInput(){
+  return S.active && S.canControl && !S.desktopPaused && !document.hidden &&
+    $("statusOverlay").classList.contains("hidden");
+}
 
 async function sendJson(obj){
   if(!S.active || !S.cipher || !S.transport) return;
+  const input=obj.type==="key" || obj.type==="type_text" || obj.type.startsWith("mouse_");
+  if(input && !canSendInput()) return;
   const tr = S.transport;
-  try{ const data = await S.cipher.encryptJson(obj); if(S.transport === tr) tr.sendBytes(data); }catch(_){}
+  const generation=S.inputGeneration;
+  try{
+    const data = await S.cipher.encryptJson(obj);
+    if(S.transport===tr && (!input || (generation===S.inputGeneration && canSendInput()))) tr.sendBytes(data);
+  }catch(_){}
 }
 async function sendMouseMove(nx, ny, force=false){
-  if(!S.active || !S.canControl || !S.cipher || !S.transport) return;
+  if(!canSendInput() || !S.cipher || !S.transport) return;
   const now = performance.now();
   if(!force && (now - S.lastMouseMs) < 10) return;
   S.lastMouseMs = now;
   const buf = new ArrayBuffer(8), dv = new DataView(buf);
   dv.setFloat32(0, Math.max(0, Math.min(1, nx)), false);
   dv.setFloat32(4, Math.max(0, Math.min(1, ny)), false);
-  const tr = S.transport;
-  try{ const data = await S.cipher.encryptPacket(7, new Uint8Array(buf)); if(S.transport === tr) tr.sendBytes(data); }catch(_){}
+  const tr = S.transport, generation=S.inputGeneration;
+  try{ const data = await S.cipher.encryptPacket(7, new Uint8Array(buf)); if(S.transport===tr && generation===S.inputGeneration && canSendInput()) tr.sendBytes(data); }catch(_){}
 }
 function sendMouseBtn(btn, pressed){
   if(!S.active || !S.canControl) return;
   sendJson({type:"mouse_button", x:S.curX, y:S.curY, button:btn, pressed});
 }
+function scheduleInput(callback, delay){
+  if(!canSendInput()) return;
+  const generation=S.inputGeneration;
+  setTimeout(()=>{ if(generation===S.inputGeneration && canSendInput()) callback(); },delay);
+}
 function sendClick(btn="left"){
-  sendMouseBtn(btn, true); setTimeout(()=>sendMouseBtn(btn, false), 20);
+  sendMouseBtn(btn, true); scheduleInput(()=>sendMouseBtn(btn, false), 20);
 }
 function sendDoubleClick(){
-  sendClick("left"); setTimeout(()=>sendClick("left"), 55);
+  sendClick("left"); scheduleInput(()=>sendClick("left"), 55);
 }
 function sendWheel(dx, dy){
   if(!S.active || !S.canControl) return;
@@ -1047,8 +1165,10 @@ function fallbackToWebJpeg(){
 }
 function ensureWebCodecsDecoder(){
   if(S.videoDecoder && S.videoDecoder.state !== "closed") return S.videoDecoder;
+  const ticket = S.videoGeneration;
   S.videoDecoder = new VideoDecoder({
     output: (vf)=>{
+      if(ticket!==S.videoGeneration || !S.useWebCodecs || S.desktopPaused){vf.close();return;}
       S.wcErrCount = 0;
       const old = lastFrameSource;
       lastFrameSource = vf;
@@ -1058,6 +1178,7 @@ function ensureWebCodecsDecoder(){
       S.framesSec++;
     },
     error: ()=>{
+      if(ticket!==S.videoGeneration || !S.useWebCodecs || S.desktopPaused) return;
       S.wcErrCount++;
       if(S.wcErrCount >= 2){ fallbackToWebJpeg(); return; }
       S.waitingKey = true; sendJson({type:"request_full_frame"});
@@ -1070,33 +1191,41 @@ function ensureWebCodecsDecoder(){
 function renderJpegBytes(jpgU8){
   if(S.decodingJpeg){ S.pendingJpeg = jpgU8; return; }
   S.decodingJpeg = true;
-  const ticket=requestId;
+  const ticket=S.videoGeneration;
   const blob = new Blob([jpgU8], {type:"image/jpeg"});
+  const next = ()=>{
+    if(ticket!==S.videoGeneration) return;
+    S.decodingJpeg = false;
+    if(S.pendingJpeg){ const nxt = S.pendingJpeg; S.pendingJpeg = null; renderJpegBytes(nxt); }
+  };
   const finish = (img)=>{
-    if(ticket!==requestId){ img.close?.(); return; }
+    if(ticket!==S.videoGeneration || S.desktopPaused){ img.close?.(); return; }
     const old = lastFrameSource;
     lastFrameSource = img;
     firstFrame();
     redrawFrame();
     if(old && old !== img && typeof old.close === "function") try{old.close();}catch(_){}
     S.framesSec++;
-    S.decodingJpeg = false;
-    if(S.pendingJpeg){ const nxt = S.pendingJpeg; S.pendingJpeg = null; renderJpegBytes(nxt); }
+    next();
   };
   if(typeof createImageBitmap === "function"){
-    createImageBitmap(blob).then(finish).catch(()=>{ S.decodingJpeg = false; });
+    createImageBitmap(blob).then(finish).catch(next);
   } else {
     const url = URL.createObjectURL(blob), im = new Image();
     im.onload = ()=>{ URL.revokeObjectURL(url); finish(im); };
-    im.onerror = ()=>{ URL.revokeObjectURL(url); S.decodingJpeg = false; };
+    im.onerror = ()=>{ URL.revokeObjectURL(url); next(); };
     im.src = url;
   }
 }
 
 async function onEncryptedPacket(enc){
+  const token=requestId;
   S.bytesSec += enc.length;
   let pkt; try{ pkt = await S.cipher.decryptPacket(enc); }catch(_){ return; }
+  if(token!==requestId || !S.active) return;
+  S.lastReceived=performance.now();
   const t = pkt.type, pl = pkt.payload;
+  if(S.desktopPaused && t!==1) return;
   if(t === 2 && pl.length > 8){
     const dv = new DataView(pl.buffer, pl.byteOffset, 8);
     const ow = dv.getUint16(0, false), oh = dv.getUint16(2, false);
@@ -1129,22 +1258,27 @@ async function onEncryptedPacket(enc){
   } else if(t === 1){
     let obj; try{ obj = JSON.parse(TD.decode(pl)); }catch(_){ return; }
     if(obj.type === "pong"){
+      updateDesktopState(obj);
+      if(!S.desktopPaused && !document.hidden && lastFrameSource && obj.video_seq>S.lastSeq &&
+         S.lastReceived-S.lastPaint>4000 && S.lastReceived-S.lastRefresh>5000){
+        setOverlay(true,"正在恢复电脑画面…");
+        clearFrames();
+        requestNewFrame();
+      }
       const ms = Math.max(1, Math.round((performance.now()/1000 - (obj.ts||0))*1000));
       if(ms < 9000) S.rttMs = S.rttMs ? Math.round(S.rttMs*0.65 + ms*0.35) : ms;
     } else if(obj.type === "permission"){
       S.canControl = !!obj.can_control;
+      if(!S.canControl) releaseFocus();
       showToast(S.canControl ? "已获得操控权限" : "当前为仅观看模式");
     } else if(obj.type === "desktop_state" && typeof obj.desktop_paused === "boolean"){
-      if(obj.desktop_paused) showToast("对方正在进行系统确认或锁屏，确认后画面自动恢复");
-      else { S.waitingKey = true; sendJson({type:"request_full_frame"}); }
+      updateDesktopState(obj);
     } else if(obj.type === "monitors_list" && Array.isArray(obj.monitors)){
       S.monitors = obj.monitors; S.activeMonitor = obj.active || 1; renderMonitors();
     } else if(obj.type === "toast" && obj.text){
       showToast(obj.text);
     } else if(obj.type === "kicked"){
-      S.lastConnParams = null;
-      setOverlay(true, obj.reason || "对方已结束本次远程连接", true);
-      if(S.transport) S.transport.close(); S.active = false;
+      failSession(obj.reason || "对方已结束本次远程连接");
     }
   }
 }
@@ -1196,6 +1330,7 @@ cw.addEventListener("wheel", e => {
 }, {passive: false});
 
 cw.addEventListener("pointerdown", (e)=>{
+  S.keyboardLocal=false;
   cw.focus();
   if(e.pointerType === "mouse"){
     e.preventDefault();
@@ -1312,7 +1447,11 @@ function onPtrEnd(e){
   }
 }
 cw.addEventListener("pointerup", onPtrEnd);
-cw.addEventListener("pointercancel", onPtrEnd);
+cw.addEventListener("pointercancel", ()=>{
+  // A browser gesture or system interruption must never synthesize a click.
+  if(S.active && S.canControl) sendJson({type:"release_keys"});
+  resetLocalControls();
+});
 
 /* ============================================================================
  * 7. Physical Desktop Keyboard + Mobile IME + Shortcut Toolbar + HUD
@@ -1338,18 +1477,16 @@ function mapBrowserKey(e){
 }
 
 window.addEventListener("keydown", (e)=>{
-  if(!S.active || !S.canControl) return;
-  const tag = document.activeElement?.tagName;
-  if(tag === "INPUT" || tag === "TEXTAREA") return;
+  if(!S.active) return;
   if(e.key === "F12"){
-    // F12 escapes fullscreen locally and releases held remote keys cleanly!
     e.preventDefault();
     if(document.fullscreenElement) document.exitFullscreen?.().catch(()=>{});
-    S.heldPhysKeys.clear();
-    sendJson({type:"release_keys"});
-    showToast("已返回本机焦点（F12）");
+    S.keyboardLocal=true;
+    releaseFocus();
+    showToast("键盘已返回本机。点击远程画面可继续操作。");
     return;
   }
+  if(!canSendInput() || S.keyboardLocal || document.activeElement!==cw || e.isComposing) return;
   const k = mapBrowserKey(e);
   if(!k) return;
   e.preventDefault();
@@ -1359,20 +1496,15 @@ window.addEventListener("keydown", (e)=>{
 });
 
 window.addEventListener("keyup", (e)=>{
-  if(!S.active) return;
-  const tag = document.activeElement?.tagName;
-  if(tag === "INPUT" || tag === "TEXTAREA") return;
+  if(!canSendInput() || S.keyboardLocal) return;
   const k = mapBrowserKey(e);
-  if(!k) return;
+  if(!k || !S.heldPhysKeys.has(k)) return;
   e.preventDefault();
   S.heldPhysKeys.delete(k);
   sendJson({type:"key", key:k, pressed:false});
 });
 window.addEventListener("blur", ()=>{
-  if(S.active && S.heldPhysKeys.size){
-    S.heldPhysKeys.clear();
-    sendJson({type:"release_keys"});
-  }
+  if(S.active && (S.heldPhysKeys.size || S.lockedMods.size || S.dragLock || dtDrag)) releaseFocus();
 });
 
 const ime = $("imeInput");
@@ -1404,13 +1536,15 @@ function hideShortcutBar(){
 function toggleFnRow(){ $("fnRow").classList.toggle("hidden"); }
 
 function toggleMod(m){
+  if(!canSendInput()) return;
   const el = $("mod_" + m);
   if(S.lockedMods.has(m)){ S.lockedMods.delete(m); el.classList.remove("on"); sendJson({type:"key", key:m, pressed:false}); }
   else { S.lockedMods.add(m); el.classList.add("on"); sendJson({type:"key", key:m, pressed:true}); }
 }
 function tapKey(k){
+  if(!canSendInput()) return;
   sendJson({type:"key", key:k, pressed:true});
-  setTimeout(()=>{
+  scheduleInput(()=>{
     sendJson({type:"key", key:k, pressed:false});
     if(S.lockedMods.size){
       for(const m of S.lockedMods){ $("mod_"+m).classList.remove("on"); sendJson({type:"key", key:m, pressed:false}); }
@@ -1419,9 +1553,10 @@ function tapKey(k){
   }, 24);
 }
 function sendCombo(keys){
-  keys.forEach((k, i)=>setTimeout(()=>sendJson({type:"key", key:k, pressed:true}), i*16));
+  if(!canSendInput()) return;
+  keys.forEach((k, i)=>scheduleInput(()=>sendJson({type:"key", key:k, pressed:true}), i*16));
   const rev = [...keys].reverse();
-  rev.forEach((k, i)=>setTimeout(()=>sendJson({type:"key", key:k, pressed:false}), keys.length*16 + 24 + i*16));
+  rev.forEach((k, i)=>scheduleInput(()=>sendJson({type:"key", key:k, pressed:false}), keys.length*16 + 24 + i*16));
 }
 
 // Top HUD Quick Buttons
