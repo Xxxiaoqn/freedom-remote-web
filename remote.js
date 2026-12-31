@@ -436,13 +436,42 @@ const S = {
   lastReceived: 0, lastPaint: 0, lastRefresh: 0,
   desktopPaused: false, desktopEpoch: -1, videoGeneration: 0,
   inputGeneration: 0, keyboardLocal: false,
+  inputNotice: "", hostAdmin: null,
 };
 
 function $(id){ return document.getElementById(id); }
 let toastTimer = null;
+function renderInputNotice(){
+  // Ordinary notifications take priority until their own timeout expires.
+  if(toastTimer !== null) return;
+  const el = $("toastBox");
+  el.textContent = S.inputNotice;
+  el.classList.toggle("show", !!S.inputNotice);
+}
 function showToast(msg){
   const el = $("toastBox"); el.textContent = msg; el.classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(()=>el.classList.remove("show"), 2500);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>{ toastTimer = null; renderInputNotice(); }, 2500);
+}
+function clearInputNotice(){
+  S.hostAdmin = null;
+  if(!S.inputNotice) return;
+  S.inputNotice = "";
+  renderInputNotice();
+}
+function updateInputNotice(obj){
+  if(!S.active || !S.canControl || S.desktopPaused ||
+     (Number.isSafeInteger(obj.desktop_epoch) && obj.desktop_epoch < S.desktopEpoch)) return;
+  const value = obj.input_status;
+  if(typeof value !== "string" || !["", "ok", "rejected", "unavailable"].includes(value)) return;
+  if(typeof obj.host_admin === "boolean") S.hostAdmin = obj.host_admin;
+  let message = "";
+  if(value === "unavailable") message = "输入不可用，请在被控电脑上检查键鼠状态";
+  if(value === "rejected") message = S.hostAdmin === false
+    ? "输入受限，请在被控电脑上确认权限" : "输入受限，请在被控电脑上检查当前窗口";
+  if(message === S.inputNotice) return;
+  S.inputNotice = message;
+  renderInputNotice();
 }
 const _memStore = new Map();
 function lsGet(k, def=""){
@@ -959,6 +988,7 @@ function updateDesktopState(obj){
   }
   if(S.desktopPaused===obj.desktop_paused) return;
   S.desktopPaused=obj.desktop_paused;
+  clearInputNotice();
   clearFrames();
   resetLocalControls();
   if(S.desktopPaused){
@@ -994,6 +1024,7 @@ function firstFrame(){
 function cleanupSession(keepParams=false){
   requestId++;
   S.active=false;
+  clearInputNotice();
   S.cancelDial?.(); S.cancelDial=null;
   if(!keepParams){ S.stopped=true; S.lastConnParams=null; }
   clearInterval(S.pingTimer); clearInterval(S.metricTimer);
@@ -1257,8 +1288,12 @@ async function onEncryptedPacket(enc){
     if(seq > 0) sendJson({type:"frame_ack", seq, n:1, rtt:S.rttMs});
   } else if(t === 1){
     let obj; try{ obj = JSON.parse(TD.decode(pl)); }catch(_){ return; }
-    if(obj.type === "pong"){
+    if(obj.type === "pong" || obj.type === "host_diag"){
+      const previousEpoch = S.desktopEpoch, wasPaused = S.desktopPaused;
       updateDesktopState(obj);
+      if(previousEpoch >= 0 && S.desktopEpoch > previousEpoch + 1) clearInputNotice();
+      if(wasPaused === S.desktopPaused) updateInputNotice(obj);
+      if(obj.type === "host_diag") return;
       if(!S.desktopPaused && !document.hidden && lastFrameSource && obj.video_seq>S.lastSeq &&
          S.lastReceived-S.lastPaint>4000 && S.lastReceived-S.lastRefresh>5000){
         setOverlay(true,"正在恢复电脑画面…");
@@ -1269,12 +1304,15 @@ async function onEncryptedPacket(enc){
       if(ms < 9000) S.rttMs = S.rttMs ? Math.round(S.rttMs*0.65 + ms*0.35) : ms;
     } else if(obj.type === "permission"){
       S.canControl = !!obj.can_control;
-      if(!S.canControl) releaseFocus();
+      if(!S.canControl){ clearInputNotice(); releaseFocus(); }
       showToast(S.canControl ? "已获得操控权限" : "当前为仅观看模式");
     } else if(obj.type === "desktop_state" && typeof obj.desktop_paused === "boolean"){
       updateDesktopState(obj);
     } else if(obj.type === "monitors_list" && Array.isArray(obj.monitors)){
       S.monitors = obj.monitors; S.activeMonitor = obj.active || 1; renderMonitors();
+    } else if(obj.type === "toast" && obj.code === "input_status"){
+      // Compatibility text for older viewers duplicates the structured status.
+      updateInputNotice(obj);
     } else if(obj.type === "toast" && obj.text){
       showToast(obj.text);
     } else if(obj.type === "kicked"){
